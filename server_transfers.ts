@@ -1,5 +1,54 @@
+import crypto3 from "node:crypto";
 import type { Express } from "express";
 import { checkBankSpendingLimit } from "./server_club_bank.ts";
+
+export interface TeamBudgetChangeMeta {
+  type: string;
+  typeLabel: string;
+  description: string;
+  date?: string;
+  byAdmin?: boolean;
+  id?: string;
+  uid?: () => string;
+  allowZero?: boolean;
+}
+
+/**
+ * Single authoritative helper for mutating a club's budget and appending a
+ * consistent entry to db.budgetHistory so balance and ledger never drift.
+ */
+export function applyTeamBudgetChange(
+  db: any,
+  team: any,
+  delta: number,
+  meta: TeamBudgetChangeMeta
+): { prevBudget: number; newBudget: number; entry: any | null } | null {
+  if (!db || !team || typeof team !== "object") return null;
+  const amount = Math.round(Number(delta || 0));
+  if (!Number.isFinite(amount)) return null;
+  const prevBudget = Number(team.budget || 0);
+  if (amount === 0 && !meta.allowZero) {
+    return { prevBudget, newBudget: prevBudget, entry: null };
+  }
+  const newBudget = prevBudget + amount;
+  team.budget = newBudget;
+  if (!Array.isArray(db.budgetHistory)) db.budgetHistory = [];
+  const entry = {
+    id: meta.id || (typeof meta.uid === "function" ? meta.uid() : `bh_${Date.now()}_${crypto3.randomBytes(3).toString("hex")}`),
+    teamId: team.id,
+    teamName: team.name,
+    amount,
+    prevBudget,
+    newBudget,
+    type: meta.type,
+    typeLabel: meta.typeLabel,
+    description: meta.description,
+    date: meta.date || new Date().toISOString(),
+    byAdmin: Boolean(meta.byAdmin),
+  };
+  db.budgetHistory.push(entry);
+  return { prevBudget, newBudget, entry };
+}
 
 export function registerTransfersModule(app: Express, __srvCtx: any) {
   Object.defineProperties(__srvCtx, {
@@ -1077,39 +1126,25 @@ function executeForeignOfferTransfer(db2: any, offer: any, opts?: { comment?: st
   }
   const netSellerIncome = Math.max(0, feeEuros - sellOnPayout);
 
-  if (!Array.isArray(db2.budgetHistory)) db2.budgetHistory = [];
+  const makeBhId = typeof __srvCtx.uid === "function" ? () => __srvCtx.uid() : undefined;
   if (netSellerIncome > 0) {
-    const prevBudget = seller.budget || 0;
-    seller.budget = prevBudget + netSellerIncome;
-    db2.budgetHistory.push({
-      id: typeof __srvCtx.uid === "function" ? __srvCtx.uid() : `bh_${Date.now()}`,
-      teamId: seller.id,
-      teamName: seller.name,
-      amount: netSellerIncome,
-      prevBudget,
-      newBudget: seller.budget,
+    applyTeamBudgetChange(db2, seller, netSellerIncome, {
+      uid: makeBhId,
       type: offer.type === "loan" ? "foreign_loan" : "foreign_sale",
       typeLabel: offer.type === "loan" ? "Аренда за рубеж" : "Трансфер за рубеж",
       description: `${offer.type === "loan" ? `Аренда${loanMeta ? ` (${loanMeta.loanDurationLabel}, до ${loanMeta.loanUntilText})` : ""}` : "Продажа"} за рубеж: ${p.name} в «${offer.buyerClub}» (${offer.buyerCountry}) (+€${netSellerIncome.toLocaleString("ru-RU")}${sellOnPayout > 0 && sellOnClubObj ? `, sell-on ${p.sellOnPercent}% в «${sellOnClubObj.name}»: -€${sellOnPayout.toLocaleString("ru-RU")}` : ""})`,
       date: nowIso,
-      byAdmin: false
+      byAdmin: false,
     });
   }
   if (sellOnPayout > 0 && sellOnClubObj) {
-    const prevSoc = sellOnClubObj.budget || 0;
-    sellOnClubObj.budget = prevSoc + sellOnPayout;
-    db2.budgetHistory.push({
-      id: typeof __srvCtx.uid === "function" ? __srvCtx.uid() : `bh_so_${Date.now()}`,
-      teamId: sellOnClubObj.id,
-      teamName: sellOnClubObj.name,
-      amount: sellOnPayout,
-      prevBudget: prevSoc,
-      newBudget: sellOnClubObj.budget,
+    applyTeamBudgetChange(db2, sellOnClubObj, sellOnPayout, {
+      uid: makeBhId,
       type: "sell_on_clause",
       typeLabel: "Выплата по Sell-on clause",
       description: `Пункт о перепродаже (${p.sellOnPercent}%): продажа ${p.name} из «${seller.name}» в «${offer.buyerClub}» (+€${sellOnPayout.toLocaleString("ru-RU")})`,
       date: nowIso,
-      byAdmin: false
+      byAdmin: false,
     });
   }
 
@@ -1607,21 +1642,14 @@ function executeTransferIfBothApproved(t: any) {
       if (feeAmt && feeAmt > 0) {
         feeEuros = Math.round(feeAmt * 1e6);
         if (buyer) {
-          const prev = buyer.budget || 0;
-          buyer.budget = prev - feeEuros;
-          if (!Array.isArray(__srvCtx.db.budgetHistory)) __srvCtx.db.budgetHistory = [];
-          __srvCtx.db.budgetHistory.push({
-            id: __srvCtx.uid(),
-            teamId: buyer.id,
-            teamName: buyer.name,
-            amount: -feeEuros,
-            prevBudget: prev,
-            newBudget: buyer.budget,
+          applyTeamBudgetChange(__srvCtx.db, buyer, -feeEuros, {
+            uid: __srvCtx.uid,
+            allowZero: true,
             type: t.type === "exchange" ? "transfer_exchange" : isMandatoryBuyout ? "transfer_loan_mandatory" : "transfer_buy",
             typeLabel: t.type === "exchange" ? "\u041E\u0431\u043C\u0435\u043D \u0441 \u0434\u043E\u043F\u043B\u0430\u0442\u043E\u0439" : isMandatoryBuyout ? "\u0410\u0440\u0435\u043D\u0434\u0430 \u0441 \u043E\u0431\u044F\u0437\u0430\u0442. \u0432\u044B\u043A\u0443\u043F\u043E\u043C \u0432 \u0420\u041F\u041B" : "\u041F\u043E\u043A\u0443\u043F\u043A\u0430 \u0438\u0433\u0440\u043E\u043A\u0430",
             description: t.type === "exchange" ? `\u041E\u0431\u043C\u0435\u043D: \u043F\u043E\u043B\u0443\u0447\u0435\u043D ${p.name}, \u043E\u0442\u0434\u0430\u043D ${pSwap?.name || "\u0438\u0433\u0440\u043E\u043A"} + \u0434\u043E\u043F\u043B\u0430\u0442\u0430 (-\u20AC${feeEuros.toLocaleString("ru-RU")}) \u0432 \xAB${seller?.name || t.fromName}\xBB` : `${isMandatoryBuyout ? "\u0410\u0440\u0435\u043D\u0434\u0430 \u0441 \u043E\u0431\u044F\u0437\u0430\u0442. \u0432\u044B\u043A\u0443\u043F\u043E\u043C" : "\u0422\u0440\u0430\u043D\u0441\u0444\u0435\u0440"}: ${p.name} \u0438\u0437 \xAB${seller?.name || t.fromName}\xBB (-\u20AC${feeEuros.toLocaleString("ru-RU")})`,
             date: nowIso,
-            byAdmin: !!t.byAdmin
+            byAdmin: !!t.byAdmin,
           });
         }
         let sellOnPayout = 0;
@@ -1634,39 +1662,24 @@ function executeTransferIfBothApproved(t: any) {
         }
         const netSellerIncome = Math.max(0, feeEuros - sellOnPayout);
         if (seller) {
-          const prev = seller.budget || 0;
-          seller.budget = prev + netSellerIncome;
-          if (!Array.isArray(__srvCtx.db.budgetHistory)) __srvCtx.db.budgetHistory = [];
-          __srvCtx.db.budgetHistory.push({
-            id: __srvCtx.uid(),
-            teamId: seller.id,
-            teamName: seller.name,
-            amount: netSellerIncome,
-            prevBudget: prev,
-            newBudget: seller.budget,
+          applyTeamBudgetChange(__srvCtx.db, seller, netSellerIncome, {
+            uid: __srvCtx.uid,
+            allowZero: true,
             type: t.type === "exchange" ? "transfer_exchange" : "transfer_sell",
             typeLabel: t.type === "exchange" ? "\u041E\u0431\u043C\u0435\u043D \u0441 \u0434\u043E\u043F\u043B\u0430\u0442\u043E\u0439" : "\u041F\u0440\u043E\u0434\u0430\u0436\u0430 \u0438\u0433\u0440\u043E\u043A\u0430",
             description: t.type === "exchange" ? `\u041E\u0431\u043C\u0435\u043D: \u043E\u0442\u0434\u0430\u043D ${p.name}, \u043F\u043E\u043B\u0443\u0447\u0435\u043D ${pSwap?.name || "\u0438\u0433\u0440\u043E\u043A"} + \u043A\u043E\u043C\u043F\u0435\u043D\u0441\u0430\u0446\u0438\u044F (+\u20AC${netSellerIncome.toLocaleString("ru-RU")}) \u043E\u0442 \xAB${buyer?.name || t.toName}\xBB` : `\u041F\u0440\u043E\u0434\u0430\u0436\u0430: ${p.name} \u0432 \xAB${buyer?.name || t.toName}\xBB (+\u20AC${netSellerIncome.toLocaleString("ru-RU")}${sellOnPayout > 0 ? `, \u0437\u0430 \u0432\u044B\u0447\u0435\u0442\u043E\u043C sell-on ${p.sellOnPercent}% \u0432 \xAB${sellOnClubObj?.name}\xBB: -\u20AC${sellOnPayout.toLocaleString("ru-RU")}` : ""})`,
             date: nowIso,
-            byAdmin: !!t.byAdmin
+            byAdmin: !!t.byAdmin,
           });
         }
         if (sellOnPayout > 0 && sellOnClubObj) {
-          const prevSoc = sellOnClubObj.budget || 0;
-          sellOnClubObj.budget = prevSoc + sellOnPayout;
-          if (!Array.isArray(__srvCtx.db.budgetHistory)) __srvCtx.db.budgetHistory = [];
-          __srvCtx.db.budgetHistory.push({
-            id: __srvCtx.uid(),
-            teamId: sellOnClubObj.id,
-            teamName: sellOnClubObj.name,
-            amount: sellOnPayout,
-            prevBudget: prevSoc,
-            newBudget: sellOnClubObj.budget,
+          applyTeamBudgetChange(__srvCtx.db, sellOnClubObj, sellOnPayout, {
+            uid: __srvCtx.uid,
             type: "sell_on_clause",
             typeLabel: "\u0412\u044B\u043F\u043B\u0430\u0442\u0430 \u043F\u043E Sell-on clause",
             description: `\u041F\u0443\u043D\u043A\u0442 \u043E \u043F\u0435\u0440\u0435\u043F\u0440\u043E\u0434\u0430\u0436\u0435 (${p.sellOnPercent}%): \u043F\u0440\u043E\u0434\u0430\u0436\u0430 ${p.name} \u0438\u0437 \xAB${seller?.name || t.fromName}\xBB \u0432 \xAB${buyer?.name || t.toName}\xBB (+\u20AC${sellOnPayout.toLocaleString("ru-RU")})`,
             date: nowIso,
-            byAdmin: !!t.byAdmin
+            byAdmin: !!t.byAdmin,
           });
         }
       }
@@ -1773,21 +1786,14 @@ function finalizeApprovedTransferRequest(r: any) {
   delete r.scheduledForNextWindow;
   if (feeAmt && feeAmt > 0 && buyer) {
     const feeEuros = Math.round(feeAmt * 1e6);
-    const prev = buyer.budget || 0;
-    buyer.budget = prev - feeEuros;
-    if (!Array.isArray(__srvCtx.db.budgetHistory)) __srvCtx.db.budgetHistory = [];
-    __srvCtx.db.budgetHistory.push({
-      id: __srvCtx.uid(),
-      teamId: buyer.id,
-      teamName: buyer.name,
-      amount: -feeEuros,
-      prevBudget: prev,
-      newBudget: buyer.budget,
+    applyTeamBudgetChange(__srvCtx.db, buyer, -feeEuros, {
+      uid: __srvCtx.uid,
+      allowZero: true,
       type: isMand ? "transfer_loan_mandatory" : r.transferType === "loan" ? "transfer_loan" : "transfer_buy",
       typeLabel: isMand ? "\u0410\u0440\u0435\u043D\u0434\u0430 \u0441 \u043E\u0431\u044F\u0437\u0430\u0442. \u0432\u044B\u043A\u0443\u043F\u043E\u043C \u0432 \u0420\u041F\u041B" : r.transferType === "loan" ? "\u0410\u0440\u0435\u043D\u0434\u0430 \u0438\u0437 \u0415\u0432\u0440\u043E\u043F\u044B" : "\u0422\u0440\u0430\u043D\u0441\u0444\u0435\u0440 \u0438\u0437 \u0415\u0432\u0440\u043E\u043F\u044B",
       description: `${isMand ? "\u0410\u0440\u0435\u043D\u0434\u0430 \u0441 \u043E\u0431\u044F\u0437\u0430\u0442. \u0432\u044B\u043A\u0443\u043F\u043E\u043C" : r.transferType === "loan" ? "\u0410\u0440\u0435\u043D\u0434\u0430" : "\u0422\u0440\u0430\u043D\u0441\u0444\u0435\u0440"}: ${r.playerName} \u0438\u0437 \xAB${r.fromClub}\xBB (-\u20AC${feeEuros.toLocaleString("ru-RU")})`,
       date: nowIso,
-      byAdmin: true
+      byAdmin: true,
     });
   }
   const playerAge = r.age || 25;

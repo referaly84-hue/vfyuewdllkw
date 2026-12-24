@@ -538,7 +538,7 @@ function renderStaticPage(
     )
     .join("");
 
-  return `<!doctype html>
+  return applyHtmlCspNonce(`<!doctype html>
 <html lang="ru">
 <head>
 <meta charset="utf-8">
@@ -680,7 +680,17 @@ ${buildVerificationAndMetrikaTags(cfg)}
 </footer>
 <script src="/legal-consent.js" defer></script>
 </body>
-</html>`;
+</html>`, req);
+}
+
+function applyHtmlCspNonce(html: string, req: Request): string {
+  const nonce = String((req as any)?.__cspNonce || (req as any)?.res?.locals?.cspNonce || "");
+  if (!nonce || !html) return html;
+  return html.replace(/<script\b([^>]*)>/gi, (full, attrs) => {
+    if (/\bnonce\s*=/i.test(attrs)) return full;
+    if (/\btype\s*=\s*["']application\/ld\+json["']/i.test(attrs)) return full;
+    return `<script nonce="${nonce}"${attrs}>`;
+  });
 }
 
 interface SpaRouteMeta {
@@ -2119,7 +2129,7 @@ ${body}
   const TEMPLATE_STAT_TTL_MS = 5_000;
   const ROOT_CACHE_MAX_ENTRIES = 16;
   const templateCache = new Map<string, { raw: string; mtimeMs: number; checkedAt: number }>();
-  const rootHtmlCache = new Map<string, { html: Buffer; gzip: Buffer; etag: string; mtimeMs: number; builtAt: number }>();
+  const rootHtmlCache = new Map<string, { rawHtml: string; mtimeMs: number; builtAt: number }>();
 
   const pickTemplatePath = (): string | null => {
     const now = Date.now();
@@ -2162,10 +2172,7 @@ ${body}
       let entry = skipCache ? undefined : rootHtmlCache.get(cacheKey);
       if (!entry || entry.mtimeMs !== tpl.mtimeMs || now - entry.builtAt >= ROOT_CACHE_TTL_MS) {
         const enhanced = injectIntoIndexHtml(tpl.raw, ctx, req, routeMeta);
-        const htmlBuf = Buffer.from(enhanced, "utf8");
-        const gzipBuf = zlib.gzipSync(htmlBuf, { level: 6 });
-        const etag = `W/"${htmlBuf.length.toString(16)}-${crypto.createHash("sha1").update(htmlBuf).digest("hex").slice(0, 12)}"`;
-        entry = { html: htmlBuf, gzip: gzipBuf, etag, mtimeMs: tpl.mtimeMs, builtAt: now };
+        entry = { rawHtml: enhanced, mtimeMs: tpl.mtimeMs, builtAt: now };
         if (!skipCache) {
           if (rootHtmlCache.size >= ROOT_CACHE_MAX_ENTRIES && !rootHtmlCache.has(cacheKey)) {
             const oldestKey = rootHtmlCache.keys().next().value;
@@ -2175,18 +2182,15 @@ ${body}
         }
       }
 
-      res.setHeader("Content-Type", "text/html; charset=utf-8");
-      res.setHeader("Cache-Control", "no-cache");
-      res.setHeader("ETag", entry.etag);
-      res.setHeader("Vary", "Accept-Encoding");
-
-      if (req.headers["if-none-match"] === entry.etag) {
-        return res.status(304).end();
-      }
-
+      const finalHtml = applyHtmlCspNonce(entry.rawHtml, req);
+      const htmlBuf = Buffer.from(finalHtml, "utf8");
       const acceptEncoding = String(req.headers["accept-encoding"] || "");
       const useGzip = /\bgzip\b/i.test(acceptEncoding);
-      const payload = useGzip ? entry.gzip : entry.html;
+      const payload = useGzip ? zlib.gzipSync(htmlBuf, { level: 6 }) : htmlBuf;
+
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+      res.setHeader("Vary", "Accept-Encoding");
       if (useGzip) {
         res.setHeader("Content-Encoding", "gzip");
       }

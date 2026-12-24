@@ -123,18 +123,18 @@ function reportError(payload: ClientErrorPayload) {
       if (ok) return;
     }
 
-    const headers: Record<string, string> = { "content-type": "application/json" };
+    const headers: Record<string, string> = {
+      "content-type": "application/json",
+      "X-Requested-With": "XMLHttpRequest",
+    };
     if (meta.tgInitData && meta.tgInitData.includes("hash=") && meta.tgInitData.length <= 8000 && /^[\x20-\x7E]+$/.test(meta.tgInitData)) {
       headers["X-Tg-Init-Data"] = meta.tgInitData;
     }
-    try {
-      const tok = localStorage.getItem("tok");
-      if (tok) headers["x-token"] = tok;
-    } catch {}
 
     void fetch("/api/client-error", {
       method: "POST",
       headers,
+      credentials: "same-origin",
       body: json,
       keepalive: true,
     }).catch(() => {});
@@ -589,10 +589,13 @@ async function renderAdminStabilityTab(
       (btn as HTMLButtonElement).onclick = async () => {
         const id = (btn as HTMLElement).dataset.bakDl || "";
         try {
-          const hdrs: Record<string, string> = {};
+          const hdrs: Record<string, string> = { "X-Requested-With": "XMLHttpRequest" };
           const tok = getToken();
           if (tok) hdrs["x-token"] = tok;
-          const resp = await fetch(`/api/admin/stability/backups/${encodeURIComponent(id)}/download`, { headers: hdrs });
+          const resp = await fetch(`/api/admin/stability/backups/${encodeURIComponent(id)}/download`, {
+            headers: hdrs,
+            credentials: "same-origin",
+          });
           if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
           const blob = await resp.blob();
           const url = URL.createObjectURL(blob);
@@ -622,11 +625,15 @@ async function renderAdminStabilityTab(
       (btn as HTMLButtonElement).onclick = async () => {
         const id = (btn as HTMLElement).dataset.bakDel || "";
         if (!confirm(`Удалить бэкап ${id}?`)) return;
-        const hdrs: Record<string, string> = {};
+        const hdrs: Record<string, string> = { "X-Requested-With": "XMLHttpRequest" };
         const tok = getToken();
         if (tok) hdrs["x-token"] = tok;
         try {
-          const resp = await fetch(`/api/admin/stability/backups/${encodeURIComponent(id)}`, { method: "DELETE", headers: hdrs });
+          const resp = await fetch(`/api/admin/stability/backups/${encodeURIComponent(id)}`, {
+            method: "DELETE",
+            headers: hdrs,
+            credentials: "same-origin",
+          });
           const j = await resp.json().catch(() => ({}));
           if (!resp.ok || !j.ok) throw new Error(j.error || `HTTP ${resp.status}`);
           toast("Бэкап удалён");

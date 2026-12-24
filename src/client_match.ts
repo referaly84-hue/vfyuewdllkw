@@ -173,6 +173,7 @@ async function pgMatch(app: any, id: any) {
         const resp = await fetch('/api/live/' + encodeURIComponent(id) + '?after=' + lastEvIdx(), {
           method: 'GET',
           headers,
+          credentials: 'same-origin',
           cache: 'no-store',
           signal: ctrl.signal,
         });

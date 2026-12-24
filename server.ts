@@ -632,12 +632,25 @@ app.disable("x-powered-by");
 const trustProxyHopsRaw = Number.parseInt(process.env.TRUST_PROXY_HOPS || "1", 10);
 app.set("trust proxy", Number.isFinite(trustProxyHopsRaw) && trustProxyHopsRaw >= 0 ? trustProxyHopsRaw : 1);
 
-const CSP_BASE_DIRECTIVES = [
+export function injectCspNonce(html: string, nonce: string): string {
+  if (!html || !nonce) return html;
+  return html.replace(/<script\b([^>]*)>/gi, (full, attrs) => {
+    if (/\bnonce\s*=/i.test(attrs)) return full;
+    if (/\btype\s*=\s*["']application\/ld\+json["']/i.test(attrs)) return full;
+    return `<script nonce="${nonce}"${attrs}>`;
+  });
+}
+
+function isHttpsRequest(req: any): boolean {
+  const fwdProto = String(req?.headers?.["x-forwarded-proto"] || "").split(",")[0].trim().toLowerCase();
+  return Boolean(req?.secure || fwdProto === "https");
+}
+
+const CSP_BASE_DIRECTIVES_WITHOUT_SCRIPT = [
   "default-src 'self'",
   "base-uri 'self'",
   "object-src 'none'",
   "form-action 'self'",
-  "script-src 'self' 'unsafe-inline' https://telegram.org https://sad.adsgram.ai https://mc.yandex.ru",
   "style-src 'self' 'unsafe-inline'",
   "font-src 'self' data:",
   "img-src 'self' data: blob: https:",
@@ -652,10 +665,14 @@ app.use((req, res, next) => {
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
   res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
-  const fwdProto = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim().toLowerCase();
-  const isHttps = Boolean(req.secure || fwdProto === "https");
-  const csp = isHttps ? [...CSP_BASE_DIRECTIVES, "upgrade-insecure-requests"].join("; ") : CSP_BASE_DIRECTIVES.join("; ");
-  res.setHeader("Content-Security-Policy", csp);
+  const nonce = crypto3.randomBytes(16).toString("base64");
+  res.locals.cspNonce = nonce;
+  (req as any).__cspNonce = nonce;
+  const isHttps = isHttpsRequest(req);
+  const scriptSrc = `script-src 'self' 'nonce-${nonce}' https://telegram.org https://sad.adsgram.ai https://mc.yandex.ru`;
+  const directives = [scriptSrc, ...CSP_BASE_DIRECTIVES_WITHOUT_SCRIPT];
+  if (isHttps) directives.push("upgrade-insecure-requests");
+  res.setHeader("Content-Security-Policy", directives.join("; "));
   if (isHttps) {
     res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
   }
@@ -735,17 +752,77 @@ function verifySignedGuestCookie(raw: string): string {
   return crypto3.timingSafeEqual(a, b) ? guestId : "";
 }
 
+const SESSION_COOKIE_NAME = "vrpl_tok";
+
+function setSessionCookie(req: any, res: any, token: string, maxAgeSec: number): void {
+  if (!token) return;
+  const safeMaxAge = Math.max(60, Math.floor(Number(maxAgeSec) || 86400));
+  const sameSite = isHttpsRequest(req) ? "None; Secure; Partitioned" : "Lax";
+  res.append(
+    "Set-Cookie",
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; HttpOnly; Max-Age=${safeMaxAge}; SameSite=${sameSite}`
+  );
+}
+
+function clearSessionCookie(req: any, res: any): void {
+  const sameSite = isHttpsRequest(req) ? "None; Secure; Partitioned" : "Lax";
+  res.append(
+    "Set-Cookie",
+    `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; Max-Age=0; SameSite=${sameSite}`
+  );
+}
+
+function readAuthTokenFromReq(req: any): { token: string; source: "header" | "cookie" | "none" } {
+  const hdrTok = String(req?.headers?.["x-token"] || "").trim();
+  if (hdrTok) return { token: hdrTok, source: "header" };
+  const cookieRaw = readCookieValue(req?.headers?.cookie, SESSION_COOKIE_NAME);
+  if (cookieRaw) {
+    try {
+      const decoded = decodeURIComponent(cookieRaw).trim();
+      if (decoded) return { token: decoded, source: "cookie" };
+    } catch {
+      const trimmed = cookieRaw.trim();
+      if (trimmed) return { token: trimmed, source: "cookie" };
+    }
+  }
+  return { token: "", source: "none" };
+}
+
+function isCookieCsrfAllowed(req: any): boolean {
+  const method = String(req?.method || "GET").toUpperCase();
+  if (method === "GET" || method === "HEAD" || method === "OPTIONS") return true;
+  if (req?.headers?.["x-requested-with"]) return true;
+  const expectedHost = String(req?.headers?.["x-forwarded-host"] || req?.headers?.host || "")
+    .split(",")[0]
+    .trim()
+    .toLowerCase();
+  if (!expectedHost) return false;
+  const checkUrlHost = (raw: any): boolean => {
+    if (!raw || typeof raw !== "string") return false;
+    try {
+      return new URL(raw).host.toLowerCase() === expectedHost;
+    } catch {
+      return false;
+    }
+  };
+  return checkUrlHost(req?.headers?.origin) || checkUrlHost(req?.headers?.referer);
+}
+
 function ensureGuestCookie(req: any, res: any): string {
   const existing = verifySignedGuestCookie(readCookieValue(req.headers?.cookie, GUEST_COOKIE_NAME));
   if (existing) return existing;
   const fresh = `u_${crypto3.randomBytes(12).toString("hex")}`;
   const signed = `${fresh}.${signGuestId(fresh)}`;
-  const fwdProto = String(req.headers?.["x-forwarded-proto"] || "").split(",")[0].trim().toLowerCase();
-  const isHttps = Boolean(req.secure || fwdProto === "https");
-  const sameSite = isHttps ? "None; Secure" : "Lax";
+  const sameSite = isHttpsRequest(req) ? "None; Secure; Partitioned" : "Lax";
   res.append("Set-Cookie", `${GUEST_COOKIE_NAME}=${signed}; Path=/; HttpOnly; Max-Age=31536000; SameSite=${sameSite}`);
   return fresh;
 }
+
+(serverCtx as any).SESSION_COOKIE_NAME = SESSION_COOKIE_NAME;
+(serverCtx as any).setSessionCookie = setSessionCookie;
+(serverCtx as any).clearSessionCookie = clearSessionCookie;
+(serverCtx as any).readAuthTokenFromReq = readAuthTokenFromReq;
+(serverCtx as any).injectCspNonce = injectCspNonce;
 
 app.use("/api", (req: any, res, next) => {
   if (!req.path.startsWith("/live/")) {
@@ -885,7 +962,16 @@ app.use(async (req, res, next) => {
     req.me = null;
     return next();
   }
-  const token = String(req.headers["x-token"] || "").trim();
+  const authTokInfo = readAuthTokenFromReq(req);
+  let token = authTokInfo.token;
+  if (authTokInfo.source === "cookie" && token && !isCookieCsrfAllowed(req)) {
+    // Reject cross-origin mutating requests relying solely on the HttpOnly session cookie.
+    const isMutating = !["GET", "HEAD", "OPTIONS"].includes(String(req.method || "GET").toUpperCase());
+    if (isMutating && req.path.startsWith("/api/")) {
+      return res.status(403).json({ error: "Cross-origin cookie request blocked" });
+    }
+    token = "";
+  }
   const rawCode = req.headers["x-code"] || "";
   const now = Date.now();
   const rawSess = token && db.sessions && Object.prototype.hasOwnProperty.call(db.sessions, token) ? db.sessions[token] : null;
@@ -968,6 +1054,8 @@ app.use(async (req, res, next) => {
     }
   }
   req.me = session;
+  (req as any).tok = token || "";
+  (req as any).sess = rawSess || null;
   (req as any).canManageTeam = (tid: string) => __srvCtx.canManageClubId(session, tid);
   const runNext = () => {
     if (stabilityCtrl) return stabilityCtrl.requestMonitorMiddleware(req, res, next);
@@ -2206,10 +2294,16 @@ async function startServer(opts?: { startWorkers?: boolean }) {
         }
         return res.status(404).send("Not Found");
       }
+      const sendHtmlFileWithNonce = (filePath: string, resObj: any) => {
+        const raw = fs3.readFileSync(filePath, "utf8");
+        const nonce = String(resObj?.locals?.cspNonce || "");
+        resObj.setHeader("Content-Type", "text/html; charset=utf-8");
+        resObj.setHeader("Cache-Control", "no-cache");
+        return resObj.status(200).send(nonce ? injectCspNonce(raw, nonce) : raw);
+      };
       return seoRoutes.serveIndexHtml(req, res, () => {
-        res.setHeader("Cache-Control", "no-cache");
-        if (fs3.existsSync(distIndex)) return res.sendFile(distIndex);
-        if (fs3.existsSync(publicIndex)) return res.sendFile(publicIndex);
+        if (fs3.existsSync(distIndex)) return sendHtmlFileWithNonce(distIndex, res);
+        if (fs3.existsSync(publicIndex)) return sendHtmlFileWithNonce(publicIndex, res);
         return res.status(404).send("Not Found");
       });
     });
@@ -2233,6 +2327,24 @@ async function startServer(opts?: { startWorkers?: boolean }) {
         },
         appType: "spa"
       });
+      app.use((req, res, next) => {
+        const origEnd = res.end.bind(res);
+        res.end = ((chunk?: any, encoding?: any, cb?: any) => {
+          const ct = String(res.getHeader("Content-Type") || "").toLowerCase();
+          const ce = String(res.getHeader("Content-Encoding") || "").toLowerCase();
+          const nonce = String(res.locals?.cspNonce || "");
+          if (nonce && !ce && ct.includes("text/html") && chunk) {
+            const htmlStr = Buffer.isBuffer(chunk) ? chunk.toString("utf8") : (typeof chunk === "string" ? chunk : "");
+            if (htmlStr.includes("<script")) {
+              const patched = Buffer.from(injectCspNonce(htmlStr, nonce), "utf8");
+              res.setHeader("Content-Length", String(patched.length));
+              return origEnd(patched, cb);
+            }
+          }
+          return origEnd(chunk, encoding, cb);
+        }) as any;
+        next();
+      });
       app.use(vite.middlewares);
     } catch {
       if (fs3.existsSync(publicDir)) app.use(express.static(publicDir));
@@ -2240,7 +2352,13 @@ async function startServer(opts?: { startWorkers?: boolean }) {
         if (/\.(?:js|mjs|cjs|ts|tsx|jsx)$/i.test(req.path)) {
           return res.status(404).type("application/javascript").send("// not found");
         }
-        if (fs3.existsSync(publicIndex)) return res.sendFile(publicIndex);
+        if (fs3.existsSync(publicIndex)) {
+          const raw = fs3.readFileSync(publicIndex, "utf8");
+          const nonce = String(res.locals?.cspNonce || "");
+          res.setHeader("Content-Type", "text/html; charset=utf-8");
+          res.setHeader("Cache-Control", "no-cache");
+          return res.status(200).send(nonce ? injectCspNonce(raw, nonce) : raw);
+        }
         return res.status(404).send("Not Found");
       });
     }

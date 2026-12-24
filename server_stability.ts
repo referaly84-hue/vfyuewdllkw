@@ -1698,7 +1698,7 @@ export function createStabilityController(ctx: StabilityContext) {
       try {
         const id = String(req.params.id || "").trim();
         if (!SAFE_BACKUP_ID_RE.test(id)) return ctx.fail(res, "Некорректный ID бэкапа", 400);
-        const tok = typeof req.headers["x-token"] === "string" ? req.headers["x-token"] : "";
+        const tok = String(req.tok || (typeof req.headers["x-token"] === "string" ? req.headers["x-token"] : "")).trim();
         const sess = tok ? ctx.getDb()?.sessions?.[tok] : null;
         const info = await restoreBackupById(id, tok && sess ? { token: tok, session: sess } : undefined);
         res.json({ ok: 1, ...info, message: `База восстановлена из бэкапа ${info.restoredId}` });

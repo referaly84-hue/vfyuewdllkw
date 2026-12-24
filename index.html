@@ -111,7 +111,7 @@
     } catch (e) {}
   };
 </script>
-<script src="https://telegram.org/js/telegram-web-app.js" async onload="window.__initTelegramWebApp__()"></script>
+<script id="tg-webapp-sdk" src="https://telegram.org/js/telegram-web-app.js" async></script>
 <script>
   window.__VRPL_CONSENT_FLAG__ = function (k) {
     try {
@@ -167,16 +167,29 @@
   }
 </script>
 <script>
-  window.addEventListener('DOMContentLoaded', function () {
-    window.__initTelegramWebApp__();
-  });
+  (function () {
+    var FALLBACK_LOGO = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='13' fill='%231b5c3f' stroke='%23f0c419' stroke-width='2.5'/%3E%3Ctext x='16' y='20' text-anchor='middle' font-family='sans-serif' font-weight='800' font-size='9' fill='%23fff'%3E%D0%A0%D0%9F%D0%9B%3C/text%3E%3C/svg%3E";
+    var tgSdk = document.getElementById('tg-webapp-sdk');
+    if (tgSdk) {
+      tgSdk.addEventListener('load', function () { window.__initTelegramWebApp__(); });
+    }
+    window.addEventListener('DOMContentLoaded', function () {
+      window.__initTelegramWebApp__();
+      document.querySelectorAll('img[data-fallback-logo]').forEach(function (img) {
+        img.addEventListener('error', function onErr() {
+          img.removeEventListener('error', onErr);
+          img.src = FALLBACK_LOGO;
+        });
+      });
+    });
+  })();
 </script>
 <link rel="stylesheet" href="/src/styles.css" />
 </head>
 <body>
 <div id="boot-splash" role="status" aria-live="polite" aria-label="Загрузка VRPL">
   <div class="boot-splash-logo">
-    <img src="/logos/leagues/rpl-brand.svg" alt="VRPL" fetchpriority="high" decoding="async" onerror="this.onerror=null;this.src='data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Ccircle cx=%2716%27 cy=%2716%27 r=%2713%27 fill=%27%231b5c3f%27 stroke=%27%23f0c419%27 stroke-width=%272.5%27/%3E%3Ctext x=%2716%27 y=%2720%27 text-anchor=%27middle%27 font-family=%27sans-serif%27 font-weight=%27800%27 font-size=%279%27 fill=%27%23fff%27%3E%D0%A0%D0%9F%D0%9B%3C/text%3E%3C/svg%3E'"/>
+    <img src="/logos/leagues/rpl-brand.svg" alt="VRPL" fetchpriority="high" decoding="async" data-fallback-logo="1"/>
   </div>
   <div class="boot-splash-title">VRPL</div>
   <div class="boot-splash-bar" aria-hidden="true"></div>
@@ -196,7 +209,7 @@
 </script>
 <header class="top"><div class="bar">
   <a class="brand" href="/">
-    <img src="/logos/leagues/rpl-brand.svg" alt="РПЛ" class="brand-icon" decoding="async" style="width:24px;height:24px;object-fit:contain" onerror="this.onerror=null;this.src='data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Ccircle cx=%2716%27 cy=%2716%27 r=%2713%27 fill=%27%231b5c3f%27 stroke=%27%23f0c419%27 stroke-width=%272.5%27/%3E%3Ctext x=%2716%27 y=%2720%27 text-anchor=%27middle%27 font-family=%27sans-serif%27 font-weight=%27800%27 font-size=%279%27 fill=%27%23fff%27%3E%D0%A0%D0%9F%D0%9B%3C/text%3E%3C/svg%3E'"/>
+    <img src="/logos/leagues/rpl-brand.svg" alt="РПЛ" class="brand-icon" decoding="async" style="width:24px;height:24px;object-fit:contain" data-fallback-logo="1"/>
     <span>VRPL</span>
   </a>
   <nav id="nav" aria-label="Основное меню"></nav>

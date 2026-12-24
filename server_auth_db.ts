@@ -2270,15 +2270,19 @@ __srvCtx.app.post("/api/login", async (req: any, res: any) => {
     __srvCtx.recordClubActivity(s.teamId, { isLogin: true, immediateSave: !pgActive });
   }
   if (!pgActive) __srvCtx.save(["teams", "sessions", "clubActivity"]);
+  const expiresAt = getSessionExpiresAt(sessionObj);
+  const maxAgeSec = Math.max(60, Math.floor((expiresAt - now) / 1000));
+  __srvCtx.setSessionCookie?.(req, res, token, maxAgeSec);
   res.json({
     token,
-    expiresAt: getSessionExpiresAt(sessionObj),
+    expiresAt,
     ...s,
     team: s.teamId ? __srvCtx.pubTeam(__srvCtx.team(s.teamId), s?.role === "admin") : null
   });
 });
 __srvCtx.app.post("/api/logout", async (req: any, res: any) => {
-  const token = String(req.headers["x-token"] || req.body?.token || "").trim();
+  const fromAuth = typeof __srvCtx.readAuthTokenFromReq === "function" ? __srvCtx.readAuthTokenFromReq(req) : { token: "" };
+  const token = String(fromAuth?.token || req.headers["x-token"] || req.body?.token || "").trim();
   if (token && __srvCtx.db.sessions && Object.prototype.hasOwnProperty.call(__srvCtx.db.sessions, token)) {
     if (pgActive) {
       try {
@@ -2292,6 +2296,7 @@ __srvCtx.app.post("/api/logout", async (req: any, res: any) => {
     delete __srvCtx.db.sessions[token];
     if (!pgActive) __srvCtx.save("sessions");
   }
+  __srvCtx.clearSessionCookie?.(req, res);
   res.json({ ok: 1 });
 });
 __srvCtx.app.get("/api/admin/secrets", __srvCtx.admin, async (req: any, res: any) => {

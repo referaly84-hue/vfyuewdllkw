@@ -107,7 +107,7 @@ const __cliCtx: any = {};
     toast: { enumerable: true, configurable: true, get: () => toast }
   });
 
-const S: any = { tok: localStorage.getItem('tok') || '', me: null, st: null, es: null, matchCleanup: null, matchToken: 0 };
+const S: any = { tok: '', me: null, st: null, es: null, matchCleanup: null, matchToken: 0 };
 const $: any = (s: any, r: any = document) => r.querySelector(s);
 window.S = S;
 window.$ = $;
@@ -484,6 +484,7 @@ async function api(p: any, body?: any) {
 
   const headers: Record<string, string> = {
     'content-type': 'application/json',
+    'X-Requested-With': 'XMLHttpRequest',
     ...(window.__RPL_EXT__?.getClientHeaders ? window.__RPL_EXT__.getClientHeaders() : {})
   };
   try {
@@ -535,6 +536,7 @@ async function api(p: any, body?: any) {
         const r = await fetch(url, {
           method: !isGet ? 'POST' : 'GET',
           headers,
+          credentials: 'same-origin',
           cache: 'no-store',
           signal: ctrl ? ctrl.signal : undefined,
           body: !isGet ? JSON.stringify(body) : undefined
@@ -1162,9 +1164,13 @@ async function boot() {
     }
     return;
   }
-  S.tok = safeLsGet('tok');
-  try { localStorage.removeItem('rpl_auth_code'); } catch {}
-  if (S.tok && !__cliCtx.CLUB_TID) {
+  // Session lives in HttpOnly cookie (vrpl_tok) + in-memory S.tok only; remove any legacy localStorage token.
+  S.tok = '';
+  try {
+    localStorage.removeItem('tok');
+    localStorage.removeItem('rpl_auth_code');
+  } catch {}
+  if (!__cliCtx.CLUB_TID) {
     __cliCtx.CLUB_TID = safeLsGet('rpl_club_tid');
   }
   try {
@@ -1548,15 +1554,16 @@ function drawChrome() {
       drawChrome();
       renderCornerEditTimer();
 
-      if (oldTok) {
-        try {
-          await fetch('/api/logout', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json', 'x-token': oldTok },
-            body: '{}'
-          });
-        } catch (e: any) { }
-      }
+      try {
+        const hdrs: Record<string, string> = { 'content-type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' };
+        if (oldTok) hdrs['x-token'] = oldTok;
+        await fetch('/api/logout', {
+          method: 'POST',
+          headers: hdrs,
+          credentials: 'same-origin',
+          body: '{}'
+        });
+      } catch (e: any) { }
 
       toast('Вы вышли из системы');
       navigateApp('/login');
@@ -1977,15 +1984,16 @@ async function pgLogin(app?: any) {
       } catch (e: any) {}
       drawChrome();
       renderCornerEditTimer();
-      if (oldTok) {
-        try {
-          await fetch('/api/logout', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json', 'x-token': oldTok },
-            body: '{}'
-          });
-        } catch (e: any) {}
-      }
+      try {
+        const hdrs: Record<string, string> = { 'content-type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' };
+        if (oldTok) hdrs['x-token'] = oldTok;
+        await fetch('/api/logout', {
+          method: 'POST',
+          headers: hdrs,
+          credentials: 'same-origin',
+          body: '{}'
+        });
+      } catch (e: any) {}
       toast('Сессия сброшена');
       pgLogin(app);
     };
@@ -2041,7 +2049,7 @@ async function pgLogin(app?: any) {
     }
 
     try {
-      localStorage.setItem('tok', r.token);
+      localStorage.removeItem('tok');
       localStorage.removeItem('rpl_auth_code');
       if (r.teamId) localStorage.setItem('rpl_club_tid', r.teamId);
     } catch (x: any) {}
